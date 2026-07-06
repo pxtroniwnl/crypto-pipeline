@@ -1,0 +1,11 @@
+# Entorno virtual y cachés de Python
+.venv/
+__pycache__/
+*.pyc
+
+# Secretos
+.env
+
+# Datos extraídos: regenerables y crecen sin control, no se versionan
+data/raw/*
+!data/raw/.gitkeep
