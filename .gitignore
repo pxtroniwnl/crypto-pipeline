@@ -2,9 +2,11 @@
 .venv/
 __pycache__/
 *.pyc
+CLAUDE.md
 
 # Secretos
 .env
+.gcp/
 
 # Datos extraídos: regenerables y crecen sin control, no se versionan
 data/raw/*
