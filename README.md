@@ -3,10 +3,10 @@
 Pipeline ELT de datos de mercado de criptomonedas, construido por fases como
 proyecto de aprendizaje de ingeniería de datos.
 
-**Fase actual: 2 — Carga y transformación en BigQuery.** Los JSON crudos de la
-Fase 1 se cargan sin transformar a una tabla staging de BigQuery, y la
-transformación a tabla analítica tipada se hace con SQL dentro del warehouse
-(patrón ELT).
+**Fase actual: 3 — Orquestación con Airflow en Docker.** El pipeline ELT
+completo (extract → load → transform) corre solo cada 3 horas como un DAG de
+Airflow 3, desplegado con la arquitectura de producción (CeleryExecutor:
+scheduler, workers, Postgres y Redis separados) vía Docker Compose.
 
 ## Arquitectura
 
@@ -71,21 +71,75 @@ Las tres decisiones clave:
   Editor + Job User). La llave y la configuración viven fuera de git
   (`.gcp/`, `.env`); `.env.example` documenta las variables necesarias.
 
+## Orquestación (Airflow 3 en Docker)
+
+El DAG `crypto_pipeline` (`dags/crypto_pipeline.py`, TaskFlow API) encadena
+las tres fases y corre **cada 3 horas** (cron `0 */3 * * *`, UTC) con
+`catchup=False` y 2 reintentos por tarea:
+
+```mermaid
+flowchart LR
+    subgraph DAG["DAG crypto_pipeline (cada 3 h)"]
+        E["extract"] --> L["load"] --> T["transform"]
+    end
+```
+
+El despliegue usa el Docker Compose oficial de Airflow con la topología de
+producción — cada responsabilidad en su propio contenedor:
+
+| Servicio | Rol |
+|---|---|
+| `postgres` | Metadata DB: la fuente de verdad de todo el estado (corridas, tareas, usuarios). Persiste en un volumen. |
+| `redis` | Broker: la cola entre el scheduler y los workers. |
+| `airflow-scheduler` | Decide *cuándo* toca cada tarea y la encola. |
+| `airflow-dag-processor` | Parsea `dags/` y registra los DAGs (proceso aparte: un DAG roto no tumba al scheduler). |
+| `airflow-worker` | Saca tareas de la cola y **ejecuta el código del pipeline** (CeleryExecutor: escalable añadiendo workers). |
+| `airflow-apiserver` | UI y API en `localhost:8080`. |
+| `airflow-triggerer` | Esperas asíncronas (sensores diferidos). |
+| `airflow-init` | Job de un solo uso: migra la DB, crea el admin, arregla permisos. |
+
+Decisiones de diseño de esta fase:
+
+1. **Imagen custom, secretos en runtime.** El `Dockerfile` extiende
+   `apache/airflow:3.3.0` con las dependencias del proyecto
+   (`requirements.txt` con mínimos laxos, para no pelear con las ~700
+   librerías de la imagen; el mismo `pip install` fija `apache-airflow==3.3.0`
+   para que pip no lo cambie al resolver). La llave de GCP **nunca entra a la
+   imagen**: se monta como volumen read-only y las imágenes pueden compartirse
+   sin fugar credenciales.
+2. **El mismo código corre en ambos mundos.** Los scripts anclan sus rutas a
+   la raíz del proyecto vía `Path(__file__)`, así que funcionan igual en tu
+   máquina (raíz = el repo) y en los contenedores (raíz = `/opt/airflow`,
+   donde se montan `src/`, `sql/`, `data/` y `.gcp/`).
+3. **Config por variables de entorno** (12-factor). El compose inyecta
+   `GCP_PROJECT_ID`, `BQ_DATASET` y la ruta de la llave *del contenedor*;
+   `load_dotenv` respeta las variables ya definidas, así que el `.env` local
+   y el entorno de los contenedores conviven sin `if`s.
+4. **Los imports pesados viven dentro de las tareas.** El dag-processor
+   re-parsea los DAGs constantemente; importar `google-cloud-bigquery` a
+   nivel de módulo lo haría pagar ese costo en cada parseo.
+
 ## Estructura del repo
 
 ```
 crypto-pipeline/
-├── pyproject.toml    # dependencias directas
-├── uv.lock           # versiones exactas de todo (se versiona)
-├── .env.example      # plantilla de configuración (el .env real no se versiona)
+├── pyproject.toml        # dependencias directas (entorno local, uv)
+├── uv.lock               # versiones exactas de todo (se versiona)
+├── requirements.txt      # dependencias para la imagen de Airflow
+├── Dockerfile            # apache/airflow:3.3.0 + dependencias del pipeline
+├── docker-compose.yaml   # stack de Airflow (CeleryExecutor) adaptado al repo
+├── .env.example          # plantilla de configuración (el .env real no se versiona)
+├── dags/
+│   └── crypto_pipeline.py   # Fase 3: DAG extract >> load >> transform (cada 3 h)
 ├── src/
-│   ├── extract.py    # Fase 1: extracción CoinGecko → data/raw/
-│   ├── load.py       # Fase 2: data/raw/ → BigQuery staging (idempotente)
-│   └── transform.py  # Fase 2: runner del SQL de transformación
+│   ├── extract.py        # Fase 1: extracción CoinGecko → data/raw/
+│   ├── load.py           # Fase 2: data/raw/ → BigQuery staging (idempotente)
+│   └── transform.py      # Fase 2: runner del SQL de transformación
 ├── sql/
 │   └── transform_coins_markets.sql   # staging → tabla tipada
-└── data/
-    └── raw/          # JSON crudo con timestamp (ignorado en git)
+├── data/
+│   └── raw/              # JSON crudo con timestamp (ignorado en git)
+└── logs/, config/, plugins/   # runtime de Airflow (ignorados en git)
 ```
 
 Los datos extraídos **no se versionan en git**: son regenerables ejecutando el
@@ -97,6 +151,8 @@ Requiere [uv](https://docs.astral.sh/uv/), Python 3.12+ y un proyecto de GCP
 con el [sandbox de BigQuery](https://cloud.google.com/bigquery/docs/sandbox)
 (gratuito, sin tarjeta). Copia `.env.example` a `.env` y rellena tus valores
 (ID del proyecto y ruta a la llave de tu cuenta de servicio).
+
+### Manual (uv)
 
 ```bash
 uv sync                            # reconstruye el entorno desde uv.lock
@@ -114,8 +170,32 @@ coins_markets_20260706T183000Z.json: 100 filas
 crypto.coins_markets reconstruida: 100 filas
 ```
 
-Nota del sandbox: las tablas expiran a los 60 días por defecto — se
-reconstruyen re-ejecutando el pipeline.
+Nota del sandbox: las tablas expiran a los 60 días por defecto — pero como el
+DAG escribe cada 3 horas, la expiración se renueva sola mientras el stack corra.
+
+### Orquestado con Airflow (recomendado)
+
+Requiere Docker con ~4 GB de RAM disponibles. Además de las variables de GCP,
+el `.env` necesita las de Airflow (ver `.env.example`: `AIRFLOW_UID`,
+`FERNET_KEY`, `AIRFLOW__API_AUTH__JWT_SECRET`, usuario admin).
+
+```bash
+docker compose build              # imagen custom (solo la 1.ª vez o si cambian deps)
+docker compose up airflow-init    # migra la metadata DB y crea el usuario admin
+docker compose up -d              # levanta el stack completo
+docker compose exec airflow-scheduler airflow dags unpause crypto_pipeline
+```
+
+UI en <http://localhost:8080> (credenciales: las `_AIRFLOW_WWW_USER_*` del
+`.env`). Desde ahí se ven las corridas, logs por tarea y reintentos. Comandos
+útiles:
+
+```bash
+# corrida completa de prueba, con logs en terminal
+docker compose exec airflow-scheduler airflow dags test crypto_pipeline
+docker compose down               # apagar (el estado persiste en el volumen)
+docker compose down -v            # apagar Y borrar la metadata DB
+```
 
 ## Roadmap
 
@@ -123,4 +203,5 @@ reconstruyen re-ejecutando el pipeline.
 |------|-------|--------|
 | 1 | **Extract** — CoinGecko → JSON crudo en `data/raw/` | ✅ |
 | 2 | **Load + Transform** — ELT a BigQuery (staging JSON + SQL tipado) | ✅ |
-| 3 | **Orquestación / modelado** — programar el pipeline y/o dbt | ⏳ Pendiente |
+| 3 | **Orquestación** — Airflow 3 en Docker, DAG cada 3 horas | ✅ |
+| 4 | **Modelado** — migrar la transformación a dbt (tests, docs, linaje) | ⏳ Pendiente |

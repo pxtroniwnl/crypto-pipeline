@@ -1,0 +1,8 @@
+# Dependencias del pipeline para la imagen de Airflow (ver Dockerfile).
+# Solo las directas y con mínimos laxos: la imagen oficial ya trae ~700
+# librerías compatibles entre sí y pines exactos provocarían conflictos.
+# Las versiones exactas del entorno local viven en uv.lock.
+google-cloud-bigquery>=3.42
+python-dotenv>=1.2
+requests>=2.34
+tenacity>=9.1

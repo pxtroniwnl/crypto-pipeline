@@ -11,3 +11,8 @@ CLAUDE.md
 # Datos extraídos: regenerables y crecen sin control, no se versionan
 data/raw/*
 !data/raw/.gitkeep
+
+# Runtime de Airflow: logs y config/plugins generados por los contenedores
+logs/
+config/
+plugins/

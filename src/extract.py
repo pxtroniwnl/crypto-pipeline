@@ -24,7 +24,10 @@ PARAMS = {
     "page": 1,
 }
 TIMEOUT = 15  # segundos; sin timeout una conexión muerta cuelga el script
-RAW_DIR = Path("data/raw")
+# Anclada a la raíz del repo (dos niveles arriba de este archivo): Airflow
+# ejecuta las tareas con otro cwd y una ruta relativa escribiría fuera del repo.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+RAW_DIR = PROJECT_ROOT / "data" / "raw"
 
 
 def _is_transient(exc: BaseException) -> bool:

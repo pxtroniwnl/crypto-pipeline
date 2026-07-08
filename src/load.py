@@ -13,12 +13,18 @@ from pathlib import Path
 from dotenv import load_dotenv
 from google.cloud import bigquery
 
-load_dotenv()  # vuelca .env a variables de entorno (incluye la ruta de la llave)
+# Anclada a la raíz del repo: Airflow ejecuta las tareas con otro cwd y las
+# rutas relativas dejarían de apuntar al proyecto.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+# Vuelca .env a variables de entorno sin pisar las ya definidas (en Docker
+# el .env no existe y la config llega ya puesta en el entorno).
+load_dotenv(PROJECT_ROOT / ".env")
 
 PROJECT_ID = os.environ["GCP_PROJECT_ID"]
 DATASET = os.environ["BQ_DATASET"]
 TABLE_ID = f"{PROJECT_ID}.{DATASET}.stg_coins_markets"
-RAW_DIR = Path("data/raw")
+RAW_DIR = PROJECT_ROOT / "data" / "raw"
 
 # Una fila por moneda: metadatos de linaje + el JSON de CoinGecko sin tocar.
 SCHEMA = [
