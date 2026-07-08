@@ -2,6 +2,10 @@
 # Solo las directas y con mínimos laxos: la imagen oficial ya trae ~700
 # librerías compatibles entre sí y pines exactos provocarían conflictos.
 # Las versiones exactas del entorno local viven en uv.lock.
+dbt-bigquery>=1.11
+# gcsfs 2026.x exige google-cloud-storage>=3.11 y dbt-bigquery lo capa a <3.2;
+# se fija gcsfs (solo lo usa el provider de Google para logging remoto en GCS).
+gcsfs<2026
 google-cloud-bigquery>=3.42
 python-dotenv>=1.2
 requests>=2.34

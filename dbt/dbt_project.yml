@@ -1,0 +1,19 @@
+# Proyecto dbt del pipeline: la "T" del ELT vive aquí desde la Fase 4
+# (reemplaza a sql/transform_coins_markets.sql + src/transform.py).
+name: crypto_pipeline
+version: "1.0.0"
+
+profile: crypto_pipeline
+
+model-paths: ["models"]
+test-paths: ["tests"]
+
+flags:
+  send_anonymous_usage_stats: false
+
+models:
+  crypto_pipeline:
+    # Reconstrucción completa en cada corrida: idempotente por construcción,
+    # igual que el CREATE OR REPLACE original. Con millones de filas se
+    # pasaría a +materialized: incremental.
+    +materialized: table

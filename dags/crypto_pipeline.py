@@ -1,8 +1,9 @@
 """DAG del pipeline ELT de criptos: extract >> load >> transform.
 
-Reusa los main() de src/ sin reescribir lógica. Corre cada 3 horas (UTC,
-cron "0 */3 * * *"). Los imports de src/ van DENTRO de cada tarea: el
-dag-processor re-parsea este archivo constantemente y no tiene por qué
+Extract y load reusan los main() de src/; transform es `dbt build`
+(reconstruye crypto.coins_markets y corre sus tests). Corre cada 3 horas
+(UTC, cron "0 */3 * * *"). Los imports de src/ van DENTRO de cada tarea:
+el dag-processor re-parsea este archivo constantemente y no tiene por qué
 cargar google-cloud-bigquery solo para registrar el DAG.
 """
 
@@ -36,12 +37,13 @@ def crypto_pipeline():
 
         step.main()
 
-    @task
-    def transform():
-        """SQL sobre staging -> tabla tipada crypto.coins_markets."""
-        from src import transform as step
-
-        step.main()
+    @task.bash
+    def transform() -> str:
+        """dbt build: staging -> crypto.coins_markets tipada + data tests."""
+        return (
+            "dbt build --project-dir /opt/airflow/dbt "
+            "--profiles-dir /opt/airflow/dbt"
+        )
 
     extract() >> load() >> transform()
 

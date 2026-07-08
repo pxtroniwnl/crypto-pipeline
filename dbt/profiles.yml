@@ -1,0 +1,15 @@
+# Conexión a BigQuery. Sin secretos: todo llega por variables de entorno
+# (el .env local con `uv run --env-file .env`, o el environment del
+# contenedor de Airflow), por eso este archivo sí se versiona.
+crypto_pipeline:
+  target: prod
+  outputs:
+    prod:
+      type: bigquery
+      method: service-account
+      keyfile: "{{ env_var('GOOGLE_APPLICATION_CREDENTIALS') }}"
+      project: "{{ env_var('GCP_PROJECT_ID') }}"
+      dataset: "{{ env_var('BQ_DATASET') }}"
+      location: US
+      threads: 4
+      job_execution_timeout_seconds: 300

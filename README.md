@@ -3,10 +3,11 @@
 Pipeline ELT de datos de mercado de criptomonedas, construido por fases como
 proyecto de aprendizaje de ingeniería de datos.
 
-**Fase actual: 3 — Orquestación con Airflow en Docker.** El pipeline ELT
-completo (extract → load → transform) corre solo cada 3 horas como un DAG de
-Airflow 3, desplegado con la arquitectura de producción (CeleryExecutor:
-scheduler, workers, Postgres y Redis separados) vía Docker Compose.
+**Fase actual: 4 — Transformación con dbt.** El pipeline ELT completo corre
+solo cada 3 horas como un DAG de Airflow 3 en Docker (arquitectura de
+producción: CeleryExecutor con scheduler, workers, Postgres y Redis
+separados), y la "T" vive en un proyecto dbt: modelo tipado + data tests
+que rompen la corrida si los datos llegan mal.
 
 ## Arquitectura
 
@@ -62,14 +63,36 @@ Las tres decisiones clave:
   de linaje (`source_file`, `snapshot_ts`, `ingested_at`) y el JSON de
   CoinGecko intacto en una columna de tipo `JSON`. La carga usa **load jobs**
   (gratuitos y compatibles con el sandbox, que no soporta streaming).
-- **Tabla tipada (`crypto.coins_markets`)**: se reconstruye con
-  `CREATE OR REPLACE TABLE ... AS SELECT`, extrayendo campos con
-  `JSON_VALUE()` y fijando tipos con `CAST` (JSON_VALUE devuelve siempre
-  STRING). El SQL vive en `sql/` como artefacto de primera clase;
-  `src/transform.py` es solo el runner que lo ejecuta.
+- **Tabla tipada (`crypto.coins_markets`)**: modelo dbt
+  (`dbt/models/coins_markets.sql`) que extrae campos con `JSON_VALUE()` y
+  fija tipos con `CAST` (JSON_VALUE devuelve siempre STRING). Materializado
+  como `table`: reconstrucción completa en cada corrida, idempotente por
+  construcción.
 - **Credenciales**: cuenta de servicio con permisos mínimos (BigQuery Data
   Editor + Job User). La llave y la configuración viven fuera de git
   (`.gcp/`, `.env`); `.env.example` documenta las variables necesarias.
+
+## Transformación y calidad de datos (dbt)
+
+La "T" del ELT es un proyecto dbt (`dbt/`), el estándar de la industria para
+transformación dentro del warehouse:
+
+- **`stg_coins_markets` es un *source*, no un modelo**: la carga la hace
+  `src/load.py`; dbt parte de ahí (`models/sources.yml`). La frontera entre
+  la "EL" (Python) y la "T" (dbt) queda explícita.
+- **`coins_markets` es el único modelo** (`models/coins_markets.sql`),
+  seleccionado desde `{{ source(...) }}` para que dbt conozca el linaje.
+- **Tests que rompen el build**: `not_null` sobre las columnas clave
+  (`models/schema.yml`) y un test singular
+  (`tests/assert_coin_snapshot_unique.sql`) que verifica que ninguna moneda
+  aparezca dos veces en el mismo snapshot — la garantía de idempotencia,
+  ahora vigilada en cada corrida.
+- **`profiles.yml` sin secretos**: la conexión a BigQuery se arma con
+  `env_var()` (proyecto, dataset, ruta de la llave), así el archivo se
+  versiona y el mismo perfil funciona en local y dentro del contenedor.
+- En el DAG, la tarea `transform` ejecuta **`dbt build`** (modelo + tests en
+  una sola pasada): si un test falla, la tarea falla y se ve en la UI de
+  Airflow, con reintentos incluidos.
 
 ## Orquestación (Airflow 3 en Docker)
 
@@ -110,7 +133,7 @@ Decisiones de diseño de esta fase:
 2. **El mismo código corre en ambos mundos.** Los scripts anclan sus rutas a
    la raíz del proyecto vía `Path(__file__)`, así que funcionan igual en tu
    máquina (raíz = el repo) y en los contenedores (raíz = `/opt/airflow`,
-   donde se montan `src/`, `sql/`, `data/` y `.gcp/`).
+   donde se montan `src/`, `dbt/`, `data/` y `.gcp/`).
 3. **Config por variables de entorno** (12-factor). El compose inyecta
    `GCP_PROJECT_ID`, `BQ_DATASET` y la ruta de la llave *del contenedor*;
    `load_dotenv` respeta las variables ya definidas, así que el `.env` local
@@ -133,10 +156,12 @@ crypto-pipeline/
 │   └── crypto_pipeline.py   # Fase 3: DAG extract >> load >> transform (cada 3 h)
 ├── src/
 │   ├── extract.py        # Fase 1: extracción CoinGecko → data/raw/
-│   ├── load.py           # Fase 2: data/raw/ → BigQuery staging (idempotente)
-│   └── transform.py      # Fase 2: runner del SQL de transformación
-├── sql/
-│   └── transform_coins_markets.sql   # staging → tabla tipada
+│   └── load.py           # Fase 2: data/raw/ → BigQuery staging (idempotente)
+├── dbt/                  # Fase 4: la "T" del ELT
+│   ├── dbt_project.yml
+│   ├── profiles.yml      # conexión por env_var(), sin secretos (se versiona)
+│   ├── models/           # sources.yml, coins_markets.sql, schema.yml (tests)
+│   └── tests/            # test singular de unicidad moneda+snapshot
 ├── data/
 │   └── raw/              # JSON crudo con timestamp (ignorado en git)
 └── logs/, config/, plugins/   # runtime de Airflow (ignorados en git)
@@ -158,16 +183,20 @@ con el [sandbox de BigQuery](https://cloud.google.com/bigquery/docs/sandbox)
 uv sync                            # reconstruye el entorno desde uv.lock
 uv run python src/extract.py       # 1. CoinGecko → data/raw/*.json
 uv run python src/load.py          # 2. data/raw/ → staging en BigQuery
-uv run python src/transform.py     # 3. staging → tabla tipada
+uv run --env-file .env dbt build --project-dir dbt --profiles-dir dbt
+                                   # 3. staging → tabla tipada + tests
 ```
 
-Salida esperada:
+(`--env-file .env` porque dbt lee su configuración de variables de entorno,
+no del `.env` directamente.)
+
+Salida esperada (resumida):
 
 ```
 100 monedas guardadas en data/raw/coins_markets_20260706T183000Z.json
 coins_markets_20260706T183000Z.json: 100 filas
 1 archivos nuevos, 100 filas cargadas (0 ya estaban en staging).
-crypto.coins_markets reconstruida: 100 filas
+Done. PASS=7 WARN=0 ERROR=0 SKIP=0 NO-OP=0 TOTAL=7
 ```
 
 Nota del sandbox: las tablas expiran a los 60 días por defecto — pero como el
@@ -204,4 +233,5 @@ docker compose down -v            # apagar Y borrar la metadata DB
 | 1 | **Extract** — CoinGecko → JSON crudo en `data/raw/` | ✅ |
 | 2 | **Load + Transform** — ELT a BigQuery (staging JSON + SQL tipado) | ✅ |
 | 3 | **Orquestación** — Airflow 3 en Docker, DAG cada 3 horas | ✅ |
-| 4 | **Modelado** — migrar la transformación a dbt (tests, docs, linaje) | ⏳ Pendiente |
+| 4 | **Modelado** — transformación migrada a dbt (source, modelo, tests) | ✅ |
+| 5 | Por definir — ideas: modelos incrementales, particionado, CI en GitHub Actions | ⏳ |

@@ -16,3 +16,8 @@ data/raw/*
 logs/
 config/
 plugins/
+
+# Artefactos de dbt (compilados y logs; regenerables)
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/

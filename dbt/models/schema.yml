@@ -1,0 +1,39 @@
+version: 2
+
+models:
+  - name: coins_markets
+    description: >
+      Tabla analítica tipada: una fila por moneda y snapshot, con los
+      campos de mercado extraídos del JSON crudo. Se reconstruye completa
+      en cada corrida (idempotente).
+    columns:
+      - name: coin_id
+        description: Identificador de CoinGecko (p. ej. "bitcoin").
+        data_tests:
+          - not_null
+      - name: symbol
+        description: Ticker en minúsculas (p. ej. "btc").
+        data_tests:
+          - not_null
+      - name: name
+        description: Nombre legible de la moneda.
+      - name: usd_price
+        description: Precio en USD al momento del snapshot.
+        data_tests:
+          - not_null
+      - name: market_cap
+        description: Capitalización de mercado en USD.
+      - name: market_cap_rank
+        description: Puesto por capitalización (1-100 en este pipeline).
+      - name: volume_24h
+        description: Volumen negociado en 24 h (USD).
+      - name: pct_change_24h
+        description: Variación porcentual del precio en 24 h.
+      - name: snapshot_ts
+        description: Timestamp UTC del snapshot de origen.
+        data_tests:
+          - not_null
+      - name: source_file
+        description: Archivo crudo de origen (linaje hacia data/raw/).
+        data_tests:
+          - not_null
