@@ -4,8 +4,9 @@ models:
   - name: coins_markets
     description: >
       Tabla analítica tipada: una fila por moneda y snapshot, con los
-      campos de mercado extraídos del JSON crudo. Se reconstruye completa
-      en cada corrida (idempotente).
+      campos de mercado extraídos del JSON crudo. Incremental (solo procesa
+      snapshots nuevos), particionada por día de snapshot_ts y clusterizada
+      por coin_id.
     columns:
       - name: coin_id
         description: Identificador de CoinGecko (p. ej. "bitcoin").

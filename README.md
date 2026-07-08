@@ -3,11 +3,12 @@
 Pipeline ELT de datos de mercado de criptomonedas, construido por fases como
 proyecto de aprendizaje de ingeniería de datos.
 
-**Fase actual: 4 — Transformación con dbt.** El pipeline ELT completo corre
-solo cada 3 horas como un DAG de Airflow 3 en Docker (arquitectura de
-producción: CeleryExecutor con scheduler, workers, Postgres y Redis
-separados), y la "T" vive en un proyecto dbt: modelo tipado + data tests
-que rompen la corrida si los datos llegan mal.
+**Roadmap completo (5 fases).** El pipeline ELT corre solo cada 3 horas como
+un DAG de Airflow 3 en Docker (arquitectura de producción: CeleryExecutor
+con scheduler, workers, Postgres y Redis separados); la "T" vive en un
+proyecto dbt con modelo incremental particionado y data tests que rompen la
+corrida si los datos llegan mal; y GitHub Actions valida cada push sin
+necesitar credenciales.
 
 ## Arquitectura
 
@@ -66,8 +67,7 @@ Las tres decisiones clave:
 - **Tabla tipada (`crypto.coins_markets`)**: modelo dbt
   (`dbt/models/coins_markets.sql`) que extrae campos con `JSON_VALUE()` y
   fija tipos con `CAST` (JSON_VALUE devuelve siempre STRING). Materializado
-  como `table`: reconstrucción completa en cada corrida, idempotente por
-  construcción.
+  como **incremental**: cada corrida solo transforma los snapshots nuevos.
 - **Credenciales**: cuenta de servicio con permisos mínimos (BigQuery Data
   Editor + Job User). La llave y la configuración viven fuera de git
   (`.gcp/`, `.env`); `.env.example` documenta las variables necesarias.
@@ -82,6 +82,12 @@ transformación dentro del warehouse:
   la "EL" (Python) y la "T" (dbt) queda explícita.
 - **`coins_markets` es el único modelo** (`models/coins_markets.sql`),
   seleccionado desde `{{ source(...) }}` para que dbt conozca el linaje.
+- **Incremental, particionado y clusterizado**: cada corrida procesa solo
+  los snapshots posteriores al último transformado (`is_incremental()` +
+  filtro sobre `max(snapshot_ts)`) y los appendea; la tabla está
+  particionada por día de `snapshot_ts` (las consultas por fecha solo
+  escanean sus particiones) y clusterizada por `coin_id`. Reconstrucción
+  desde cero: `dbt build --full-refresh`.
 - **Tests que rompen el build**: `not_null` sobre las columnas clave
   (`models/schema.yml`) y un test singular
   (`tests/assert_coin_snapshot_unique.sql`) que verifica que ninguna moneda
@@ -226,6 +232,14 @@ docker compose down               # apagar (el estado persiste en el volumen)
 docker compose down -v            # apagar Y borrar la metadata DB
 ```
 
+## CI (GitHub Actions)
+
+Cada push y PR corre `.github/workflows/ci.yml`, que valida el repo **sin
+credenciales de GCP** (nada se conecta a BigQuery): `uv sync --frozen`
+(el lockfile debe estar al día), `compileall` sobre `src/` y `dags/`
+(errores de sintaxis), y `dbt parse` con variables dummy (valida modelos,
+YAML, refs y Jinja del proyecto dbt).
+
 ## Roadmap
 
 | Fase | Etapa | Estado |
@@ -234,4 +248,4 @@ docker compose down -v            # apagar Y borrar la metadata DB
 | 2 | **Load + Transform** — ELT a BigQuery (staging JSON + SQL tipado) | ✅ |
 | 3 | **Orquestación** — Airflow 3 en Docker, DAG cada 3 horas | ✅ |
 | 4 | **Modelado** — transformación migrada a dbt (source, modelo, tests) | ✅ |
-| 5 | Por definir — ideas: modelos incrementales, particionado, CI en GitHub Actions | ⏳ |
+| 5 | **Escalabilidad y CI** — modelo incremental particionado + GitHub Actions | ✅ |

@@ -1,0 +1,34 @@
+# CI: valida el repo sin credenciales de GCP (nada se conecta a BigQuery).
+# - uv sync --frozen: el lockfile debe estar al día con pyproject.toml
+# - compileall: errores de sintaxis en src/ y dags/
+# - dbt parse: valida modelos, YAML, refs/sources y Jinja del proyecto dbt
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    env:
+      # Valores dummy: dbt parse los necesita para armar el perfil,
+      # pero nunca abre conexión.
+      GCP_PROJECT_ID: ci-dummy
+      BQ_DATASET: crypto
+      GOOGLE_APPLICATION_CREDENTIALS: /tmp/ci-dummy-key.json
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Reconstruir entorno desde el lockfile
+        run: uv sync --frozen
+
+      - name: Sintaxis de src/ y dags/
+        run: uv run python -m compileall -q src dags
+
+      - name: Validar proyecto dbt
+        run: uv run dbt parse --project-dir dbt --profiles-dir dbt --no-partial-parse

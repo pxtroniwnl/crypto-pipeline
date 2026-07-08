@@ -1,7 +1,27 @@
 -- Transformación (la "T" del ELT): de staging cruda a tabla analítica tipada.
 --
+-- Incremental: cada corrida procesa solo los snapshots posteriores al último
+-- ya transformado y los APPENDEA (los snapshots nunca se corrigen, solo se
+-- acumulan). Un re-run del mismo snapshot no duplica: el filtro `>` lo
+-- excluye. Para reconstruir desde cero: dbt build --full-refresh.
+--
+-- Particionada por día del snapshot (los análisis típicos filtran por fecha
+-- y así solo escanean esas particiones) y clusterizada por moneda.
+--
 -- JSON_VALUE devuelve siempre STRING (o NULL si la ruta no existe);
 -- los CAST son los que fijan el tipo analítico de cada columna.
+
+{{
+  config(
+    materialized='incremental',
+    partition_by={
+      'field': 'snapshot_ts',
+      'data_type': 'timestamp',
+      'granularity': 'day',
+    },
+    cluster_by=['coin_id'],
+  )
+}}
 
 select
   json_value(coin, '$.id')                                            as coin_id,
@@ -15,3 +35,6 @@ select
   snapshot_ts,
   source_file
 from {{ source('crypto', 'stg_coins_markets') }}
+{% if is_incremental() %}
+where snapshot_ts > (select max(snapshot_ts) from {{ this }})
+{% endif %}

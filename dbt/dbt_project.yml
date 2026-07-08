@@ -13,7 +13,6 @@ flags:
 
 models:
   crypto_pipeline:
-    # Reconstrucción completa en cada corrida: idempotente por construcción,
-    # igual que el CREATE OR REPLACE original. Con millones de filas se
-    # pasaría a +materialized: incremental.
+    # Default del proyecto; coins_markets lo sobreescribe a incremental
+    # en su propio config() (particionado + clusterizado incluidos).
     +materialized: table
